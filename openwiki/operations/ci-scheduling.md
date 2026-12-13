@@ -1,7 +1,7 @@
 ---
 type: operations-guide
 title: CI Scheduling and Self-Update
-description: How OpenWiki runs scheduled self-updates on GitHub Actions, GitLab CI, and Bitbucket Pipelines to open a docs pull request on change, how the scheduling module parses and manages cron expressions, and the ephemeral-runner resume caveat.
+description: How OpenWiki runs scheduled self-updates on GitHub Actions, GitLab CI, and Bitbucket Pipelines to open a docs pull request on change — including the GitLab example's ephemeral credential helper that keeps push credentials out of remote URLs and shell tracing — and how the scheduling module parses and manages cron expressions, plus the ephemeral-runner resume caveat.
 tags:
   [
     scheduling,
@@ -35,12 +35,14 @@ sources:
     resource: repo://src/config/constants.ts
   - id: openwiki-source-c923e23504de7a6af7799a24
     resource: repo://src/scheduling/schedules.ts
+  - id: openwiki-source-619574be5673e1bc96e66fd0
+    resource: repo://test/gitlab-example-security.test.ts
   - id: openwiki-source-7cf549510278a62e11ae8280
     resource: repo://test/scheduling/schedules.test.ts
-generated: { by: "openwiki/0.7.1", at: "2026-10-07T08:10:39.081Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-13T08:06:17.357Z" }
 verified:
-  - by: openwiki/0.7.3
-    at: 2026-11-02T08:07:01.639Z
+  - by: openwiki/0.9.0
+    at: 2026-12-13T08:06:17.357Z
 ---
 
 # CI Scheduling and Self-Update
@@ -211,7 +213,9 @@ Every example follows the same shape:
    `git diff --quiet` over the documentation paths (`openwiki`, `AGENTS.md`,
    `CLAUDE.md`, and the workflow file) and exit early with "OpenWiki is already up
    to date." when there is no diff; otherwise they create a branch, commit,
-   push, and open a merge/pull request through the provider's REST API.
+   push, and open a merge/pull request through the provider's REST API. The
+   GitLab example pushes through an ephemeral credential helper rather than
+   embedding the token in the remote URL (see below).
 4. **Annotate and propagate the outcome.** All GitHub workflows emit a run
    notice linking the created PR (`::notice title=OpenWiki update pull request`)
    when a PR was opened, then a trailing **"Propagate OpenWiki failure"** step
@@ -316,6 +320,42 @@ may never run. Organization policies may require a GitHub App token instead of a
 personal access token. Keep the workflow's `add-paths` restricted to generated
 documentation, pin every action and package version, and do not auto-merge
 changes to executable workflow files.
+
+### GitLab ephemeral credential helper
+
+The GitLab example pushes the update branch without embedding the
+`OPENWIKI_GITLAB_TOKEN` in a remote URL or letting it surface under shell
+tracing. Instead of the Bitbucket-style
+`https://x-token-auth:${TOKEN}@…` push URL, the `openwiki_update` job writes a
+throwaway credential helper script and lets Git populate the push credentials
+itself:
+
+1. **Disable tracing.** The push block opens with `set +x` so the temporary
+   helper — which reads `$OPENWIKI_GITLAB_TOKEN` — is never echoed in the job
+   log.
+2. **Create a helper script.** `credential_helper="$(mktemp)"` creates a
+   private temporary file, and a `trap 'rm -f "$credential_helper"' EXIT`
+   removes it when the block ends. `chmod 700 "$credential_helper"` restricts
+   it to the owner, then a heredoc (`<<'EOF'`, unexpanded) writes a
+   `/bin/sh` script. For a Git `get` request it emits
+   `username=oauth2` and `password="$OPENWIKI_GITLAB_TOKEN"`; Git ignores
+   other subcommands.
+3. **Push without a token in the URL.** The push invokes Git with
+   `credential.helper=` (clearing any inherited helper) followed by
+   `-c credential.helper="$credential_helper"`, then pushes to
+   `https://${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git` — a token-free URL — so
+   the credentials never persist in a configured remote.
+4. **Tear down and clear the trap.** `rm -f "$credential_helper"` deletes the
+   script and `trap - EXIT` clears the removal trap once the push is done.
+
+The merge request itself is opened through the GitLab REST API with
+`OPENWIKI_GITLAB_TOKEN` as the `PRIVATE-TOKEN` header. The security assertions
+for this pattern are pinned by `test/gitlab-example-security.test.ts`, which
+checks the example contains `set +x`,
+`credential.helper="$credential_helper"`, `<<'EOF'`,
+`"$OPENWIKI_GITLAB_TOKEN"`, the token-free push URL
+`https://${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git`, and that it contains no
+`https://…@`-style embedded-credential URL at all.
 
 ### Scheduling and gating
 
